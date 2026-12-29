@@ -6,6 +6,21 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.1] — 2026-12-29
+
+### Fixed
+
+* Read the 12-byte footer on embedded Godot packs and handle invalid sizes without overflow.
+* Preserve `res://` paths in inline GDExtension dependency dictionaries.
+* Fall back to the version and C# feature in `project.godot` when precise version information
+  is unavailable. Use the same release tag for versions such as `4.5` and `4.5.0`.
+* Install export templates in the user's Godot data directory for system editors.
+  Portable editors keep their local templates.
+
+### Changed
+
+* Building from source requires Rust 1.88 to match the locked dependencies.
+
 ## [0.5.0] — 2026-11-05
 
 ### Added
@@ -152,7 +167,8 @@ All notable changes to this project are documented here. The format follows
 * SNAPTIC Demo: Godot 4.7.1, pack `v4`, encrypted, key recovered automatically, 7756 files.
 * Lucid Blocks: Godot 4.6.0, pack `v3`, 5951 files.
 
-[Unreleased]: https://github.com/figurophobia/gore/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/figurophobia/gore/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/figurophobia/gore/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/figurophobia/gore/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/figurophobia/gore/compare/v0.3.3...v0.4.0
 [0.3.3]: https://github.com/figurophobia/gore/compare/v0.3.2...v0.3.3

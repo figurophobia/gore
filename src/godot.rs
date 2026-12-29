@@ -22,11 +22,11 @@ pub struct EditorSpec {
 impl EditorSpec {
     /// `4.5.1-stable` (or `4.6-beta2` for pre-releases).
     pub fn tag(&self) -> String {
-        if self.version.contains('-') {
-            self.version.clone()
-        } else {
-            format!("{}-stable", self.version)
-        }
+        let (number, status) = self
+            .version
+            .split_once('-')
+            .unwrap_or((&self.version, "stable"));
+        format!("{}-{status}", release_number(number))
     }
 
     pub fn label(&self) -> String {
@@ -38,13 +38,48 @@ impl EditorSpec {
     }
 }
 
+fn release_number(v: &str) -> &str {
+    if v.split('.').count() == 3 {
+        v.strip_suffix(".0").unwrap_or(v)
+    } else {
+        v
+    }
+}
+
+fn project_features(project: &Path) -> Option<EditorSpec> {
+    let text = std::fs::read_to_string(project.join("project.godot")).ok()?;
+    let mut application = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            application = line == "[application]";
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if application && key.trim() == "config/features" {
+            let features: Vec<_> = value.split('"').skip(1).step_by(2).collect();
+            let version = features.iter().find(|v| {
+                v.split_once('.').is_some_and(|(major, minor)| {
+                    major.parse::<u32>().is_ok() && minor.parse::<u32>().is_ok()
+                })
+            })?;
+            return Some(EditorSpec {
+                version: version.to_string(),
+                mono: features.contains(&"C#"),
+            });
+        }
+    }
+    None
+}
+
 /// Works out the editor version for a recovered project.
 ///
 /// Sources, most precise first: the `Godot.NET.Sdk/x.y.z` of the C# project, the
 /// `Use Godot editor version ...` line GDRE writes to `gdre_export.log`, and the
 /// `config/features` of `project.godot` (only `major.minor`).
 pub fn detect(project: &Path) -> Option<EditorSpec> {
-    let mono = is_mono(project);
+    let features = project_features(project);
+    let mono = is_mono(project) || features.as_ref().is_some_and(|f| f.mono);
 
     if let Some(v) = csproj_sdk_version(project) {
         return Some(EditorSpec {
@@ -76,7 +111,7 @@ pub fn detect(project: &Path) -> Option<EditorSpec> {
             }
         }
     }
-    None
+    features.map(|f| EditorSpec { mono, ..f })
 }
 
 /// True when the project has C# code.
@@ -246,8 +281,9 @@ fn version_matches(reported: &str, spec: &EditorSpec) -> bool {
     let want_number = want.next().unwrap_or("");
     let want_status = want.next().unwrap_or("stable");
     // `4.5` and `4.5.0` are the same release.
-    let norm = |v: &str| v.trim_end_matches(".0").to_string();
-    norm(&number.join(".")) == norm(want_number) && status == want_status && mono == spec.mono
+    release_number(&number.join(".")) == release_number(want_number)
+        && status == want_status
+        && mono == spec.mono
 }
 
 /// Installs the editor (when it is not there yet) and returns its executable.
@@ -278,8 +314,47 @@ pub fn ensure_editor(spec: &EditorSpec) -> Result<PathBuf> {
     Ok(bin)
 }
 
-/// Installs the export templates for `spec` where the editor installed by gore finds
-/// them (its self-contained `editor_data/export_templates/<version>.<status>[.mono]`).
+fn user_data_dir() -> Result<PathBuf> {
+    let env_path = |key| {
+        std::env::var_os(key)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    if cfg!(windows) {
+        return Ok(env_path("APPDATA")
+            .context("missing APPDATA")?
+            .join("Godot"));
+    }
+    if cfg!(target_os = "macos") {
+        return Ok(env_path("HOME")
+            .context("missing HOME")?
+            .join("Library/Application Support/Godot"));
+    }
+    let base =
+        env_path("XDG_DATA_HOME").or_else(|| env_path("HOME").map(|h| h.join(".local/share")));
+    Ok(base
+        .context("missing XDG_DATA_HOME and HOME")?
+        .join("godot"))
+}
+
+fn editor_data_dir(editor: &Path) -> Result<PathBuf> {
+    let resolved = editor.canonicalize().unwrap_or_else(|_| editor.to_owned());
+    let dir = resolved.parent().context("missing editor directory")?;
+    let base = if cfg!(target_os = "macos") && dir.ends_with("Contents/MacOS") {
+        dir.ancestors().nth(3).unwrap_or(dir)
+    } else {
+        dir
+    };
+    if [dir, base]
+        .iter()
+        .any(|d| d.join("._sc_").is_file() || d.join("_sc_").is_file())
+    {
+        return Ok(base.join("editor_data"));
+    }
+    user_data_dir()
+}
+
+/// Install templates in the data directory used by this editor.
 pub fn ensure_templates(spec: &EditorSpec, editor: &Path) -> Result<PathBuf> {
     let (number, status) = match spec.tag().split_once('-') {
         Some((n, s)) => (n.to_string(), s.to_string()),
@@ -290,10 +365,15 @@ pub fn ensure_templates(spec: &EditorSpec, editor: &Path) -> Result<PathBuf> {
     } else {
         format!("{number}.{status}")
     };
-    let base = editor
-        .parent()
-        .unwrap_or(Path::new("."))
-        .join("editor_data/export_templates");
+    let base = editor_data_dir(editor)?.join(if number.starts_with("3.") {
+        "templates"
+    } else {
+        "export_templates"
+    });
+    anyhow::ensure!(
+        !folder.contains(['/', '\\', ':']),
+        "invalid template version"
+    );
     let dest = base.join(&folder);
     if dest.join("version.txt").exists() {
         return Ok(dest);
@@ -308,7 +388,10 @@ pub fn ensure_templates(spec: &EditorSpec, editor: &Path) -> Result<PathBuf> {
     let _ = std::fs::remove_dir_all(&tmp);
     unzip(&archive, &tmp)?;
     let inner = tmp.join("templates");
-    let _ = std::fs::remove_dir_all(&dest);
+    if dest.exists() {
+        std::fs::remove_dir(&dest)
+            .context("template directory is not empty or cannot be replaced")?;
+    }
     std::fs::rename(if inner.is_dir() { &inner } else { &tmp }, &dest)?;
     let _ = std::fs::remove_dir_all(&tmp);
     let _ = std::fs::remove_file(&archive);
@@ -351,6 +434,64 @@ fn unzip(archive: &Path, dest: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn features_supply_missing_version_and_preserve_mono_with_a_precise_log() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("project.godot"),
+            r#"[application]
+config/features=PackedStringArray("4.6", "C#", "Forward Plus")"#,
+        )
+        .unwrap();
+        let spec = detect(dir.path()).unwrap();
+        assert_eq!(spec.version, "4.6");
+        assert!(spec.mono);
+        std::fs::write(
+            dir.path().join("gdre_export.log"),
+            "Detected Engine Version: 4.6.2",
+        )
+        .unwrap();
+        let spec = detect(dir.path()).unwrap();
+        assert_eq!(spec.version, "4.6.2");
+        assert!(spec.mono);
+    }
+
+    #[test]
+    fn zero_patch_uses_the_same_release_for_editor_and_templates() {
+        for (version, full) in [
+            ("4.5", "4.5.0"),
+            ("4.0", "4.0.0"),
+            ("4.5-beta2", "4.5.0-beta2"),
+        ] {
+            let short = EditorSpec {
+                version: version.into(),
+                mono: true,
+            };
+            let long = EditorSpec {
+                version: full.into(),
+                mono: true,
+            };
+            assert_eq!(short.tag(), long.tag());
+            assert_eq!(templates_url(&short), templates_url(&long));
+            assert!(version_matches(
+                &format!("{}.mono", short.tag().replace('-', ".")),
+                &long
+            ));
+        }
+    }
+
+    #[test]
+    fn portable_editor_keeps_its_own_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("godot");
+        std::fs::write(&bin, "").unwrap();
+        std::fs::write(dir.path().join("_sc_"), "").unwrap();
+        assert_eq!(
+            editor_data_dir(&bin).unwrap(),
+            dir.path().canonicalize().unwrap().join("editor_data")
+        );
+    }
 
     #[test]
     fn reads_the_version_from_the_csproj() {

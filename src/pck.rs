@@ -214,21 +214,14 @@ pub fn locate(data: &[u8]) -> Option<u64> {
 
     // 2) Self contained executable: the pack is appended, its header is referenced from the
     //    very end of the file (see `PackedSourcePCK::try_open_pack`).
-    if data.len() > 32 {
-        let tail = &data[data.len() - 4..];
-        if u32::from_le_bytes(tail.try_into().ok()?) == PACK_MAGIC {
-            // seek back 12 bytes -> ds (u64), then the header is at len - 4 - 12 - ds - 8
-            let ds_off = data.len() - 16;
-            let ds = u64::from_le_bytes(data[ds_off..ds_off + 8].try_into().ok()?);
-            let head = data.len() as u64 - 16 - ds - 8;
-            if (head as usize) + 4 <= data.len()
-                && u32::from_le_bytes(data[head as usize..head as usize + 4].try_into().ok()?)
-                    == PACK_MAGIC
-            {
-                if let Ok(h) = PckHeader::parse(data, head, file_len) {
-                    if accept(data, &h) {
-                        return Some(head);
-                    }
+    // The footer stores the pack length (u64) followed by the magic (u32).
+    if data.len() >= 12 && data.ends_with(&PACK_MAGIC.to_le_bytes()) {
+        let end = data.len() - 12;
+        let size = u64::from_le_bytes(data[end..end + 8].try_into().ok()?);
+        if let Some(head) = (end as u64).checked_sub(size) {
+            if let Ok(header) = PckHeader::parse(data, head, file_len) {
+                if accept(data, &header) {
+                    return Some(head);
                 }
             }
         }

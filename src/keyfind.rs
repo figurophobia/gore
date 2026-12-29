@@ -314,7 +314,7 @@ mod tests {
         let key = [0x42u8; KEY_LEN];
         let mut path_bytes = path.as_bytes().to_vec();
         let pad = (4 - (path_bytes.len() % 4)) % 4;
-        path_bytes.extend(std::iter::repeat(0u8).take(pad));
+        path_bytes.extend(std::iter::repeat_n(0u8, pad));
         let mut plain = Vec::new();
         plain.extend_from_slice(&(path_bytes.len() as u32).to_le_bytes());
         plain.extend_from_slice(&path_bytes);

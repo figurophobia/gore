@@ -128,7 +128,7 @@ impl EncryptedBlob {
     /// Length of the ciphertext for this blob (plaintext length padded to 16 bytes).
     pub fn ciphertext_len(&self) -> usize {
         let len = self.plaintext_len as usize;
-        if len % 16 != 0 {
+        if !len.is_multiple_of(16) {
             len + 16 - (len % 16)
         } else {
             len

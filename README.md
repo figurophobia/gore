@@ -110,7 +110,7 @@ x86_64 and arm64, and for Windows on x86_64.
 cargo install --path .          # or: cargo build --release
 ```
 
-Rust 1.74 or newer.
+Rust 1.88 or newer.
 
 ### GDRE Tools
 

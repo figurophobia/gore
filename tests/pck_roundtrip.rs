@@ -12,7 +12,7 @@ fn encrypt_blob(data: &[u8], key: &[u8; KEY_LEN], iv: &[u8; 16]) -> Vec<u8> {
     out.extend_from_slice(&(data.len() as u64).to_le_bytes());
     out.extend_from_slice(iv);
     let mut padded = data.to_vec();
-    while padded.len() % 16 != 0 {
+    while !padded.len().is_multiple_of(16) {
         padded.push(0);
     }
     let mut prev = *iv;
@@ -304,11 +304,8 @@ fn finds_a_pack_appended_at_the_end_of_a_binary() {
     let mut blob = vec![0xCDu8; 2048]; // fake executable
     let head = blob.len() as u64;
     blob.extend_from_slice(&pack);
-    let mut tail = vec![0u8; 16];
-    let ds = blob.len() as u64 + 16 - 24 - head;
-    tail[0..8].copy_from_slice(&ds.to_le_bytes());
-    tail[12..16].copy_from_slice(&PACK_MAGIC.to_le_bytes());
-    blob.extend_from_slice(&tail);
+    blob.extend_from_slice(&(pack.len() as u64).to_le_bytes());
+    blob.extend_from_slice(&PACK_MAGIC.to_le_bytes());
 
     let start = locate(&blob).expect("the pack must be found");
     assert_eq!(start, head);
@@ -363,4 +360,12 @@ fn locates_a_self_contained_pack_with_a_renamed_magic() {
     let header = PckHeader::parse_relaxed(&blob, start, blob.len() as u64).unwrap();
     let opened = Pck::open(&blob, header, None).unwrap();
     assert_eq!(opened.entries[0].path, "res://main.gd");
+}
+
+#[test]
+fn rejects_oversized_footer_without_panicking() {
+    let mut blob = vec![0xCD; 256];
+    blob.extend_from_slice(&u64::MAX.to_le_bytes());
+    blob.extend_from_slice(&PACK_MAGIC.to_le_bytes());
+    assert_eq!(locate(&blob), None);
 }

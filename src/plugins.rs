@@ -185,10 +185,8 @@ pub fn parse_extension(project: &Path, file: &Path) -> Result<Extension> {
         }
         if let Some(applies) = in_block {
             if applies {
-                if let Some(path) = first_quoted(line) {
-                    if !path.is_empty() {
-                        needed.insert(resolve(project, base, &path));
-                    }
+                for path in all_quoted_keys(line) {
+                    needed.insert(resolve(project, base, &path));
                 }
             }
             if line.contains('}') {
@@ -268,12 +266,15 @@ fn first_quoted(s: &str) -> Option<String> {
 /// The keys of an inline dictionary: `{ "a": "", "b": "x" }` gives `a`, `b`.
 fn all_quoted_keys(s: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for part in s.trim_matches(|c| c == '{' || c == '}').split(',') {
-        if let Some((k, _)) = part.split_once(':') {
-            if let Some(q) = first_quoted(k) {
-                out.push(q);
-            }
+    let mut rest = s;
+    while let Some((_, quoted)) = rest.split_once('"') {
+        let Some((value, tail)) = quoted.split_once('"') else {
+            break;
+        };
+        if !value.is_empty() && tail.trim_start().starts_with(':') {
+            out.push(value.to_owned());
         }
+        rest = tail;
     }
     out
 }
@@ -406,7 +407,7 @@ fn fmod_release(engine: Option<&str>) -> Result<(String, String)> {
             let g = godot_of(&tag)?;
             Some((tag, g, r))
         })
-        .filter(|(_, g, _)| want_v.map_or(true, |w| *g <= w))
+        .filter(|(_, g, _)| want_v.is_none_or(|w| *g <= w))
         // The API lists newest first, so the first exact match (or the first older
         // one when there is none) is the release to use.
         .min_by_key(|(_, g, _)| match want_v {
@@ -650,6 +651,14 @@ fn copy_from_zip(ext: &Extension, archive: &Path) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_dependencies_keep_resource_paths() {
+        assert_eq!(
+            all_quoted_keys(r#"{ "res://a,b.so": "res://dest", "res://c.so": "" }"#),
+            ["res://a,b.so", "res://c.so"]
+        );
+    }
 
     #[test]
     fn parses_libraries_and_dependencies() {
